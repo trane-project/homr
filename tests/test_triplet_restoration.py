@@ -194,3 +194,62 @@ class TestTripletRestoration(unittest.TestCase):
         result = restore_unmarked_triplets(voice)
 
         self.assertEqual(_rhythms(result, "upper"), ["rest_8"] * 18)
+
+    def test_single_voice_overfull_measure_gets_its_triplet(self) -> None:
+        normal = """note_4 C5 _ _ _ upper
+note_12 D5 _ _ _ upper
+note_12 E5 _ _ _ upper
+note_12 F5 _ _ _ upper
+note_4 G5 _ _ _ upper
+note_4 A5 _ _ _ upper
+barline . . . . ."""
+        overfull = """note_8 C5 _ _ _ upper
+note_8 D5 _ _ _ upper
+note_8 E5 _ _ _ upper
+note_4 F5 _ _ _ upper
+note_4 G5 _ _ _ upper
+note_12 A5 _ _ _ upper
+note_12 B5 _ _ _ upper
+note_12 C6 _ _ _ upper
+barline . . . . ."""
+        voice = _voice(HEADER, normal, normal, overfull, normal)
+
+        result = restore_unmarked_triplets(voice)
+
+        self.assertEqual(_rhythms(result, "upper")[12:15], ["note_12"] * 3)
+
+    def test_single_voice_uses_explicit_time_signature(self) -> None:
+        normal_2_4 = """note_4 C5 _ _ _ upper
+note_4 D5 _ _ _ upper
+barline . . . . ."""
+        overfull_2_4 = """note_8 C5 _ _ _ upper
+note_8 D5 _ _ _ upper
+note_8 E5 _ _ _ upper
+note_4 F5 _ _ _ upper
+barline . . . . ."""
+        normal_3_4 = """note_4 C5 _ _ _ upper
+note_4 D5 _ _ _ upper
+note_4 E5 _ _ _ upper
+barline . . . . ."""
+        six_eighths = """note_8 C5 _ _ _ upper
+note_8 D5 _ _ _ upper
+note_8 E5 _ _ _ upper
+note_8 F5 _ _ _ upper
+note_8 G5 _ _ _ upper
+note_8 A5 _ _ _ upper
+barline . . . . ."""
+        voice = _voice(
+            "timeSignature2/4 . . . . .",
+            normal_2_4,
+            overfull_2_4,
+            "timeSignature3/4 . . . . .",
+            normal_3_4,
+            six_eighths,
+            normal_3_4,
+        )
+
+        result = restore_unmarked_triplets(voice)
+
+        rhythms = _rhythms(result, "upper")
+        self.assertEqual(rhythms[2:5], ["note_12"] * 3)
+        self.assertEqual(rhythms[9:15], ["note_8"] * 6)

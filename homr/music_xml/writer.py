@@ -120,7 +120,11 @@ def _note(parent: ET.Element, note: m.Note) -> None:  # noqa: C901
         _sub(xml, "grace")
     if note.is_chord:
         _sub(xml, "chord")
-    if note.pitch is None:
+    if note.is_unpitched:
+        unpitched = _sub(xml, "unpitched")
+        _sub(unpitched, "display-step", note.unpitched_display_step)
+        _sub(unpitched, "display-octave", note.unpitched_display_octave)
+    elif note.pitch is None:
         _sub(xml, "rest", **({"measure": "yes"} if note.is_measure_rest else {}))
     else:
         pitch = _sub(xml, "pitch")
@@ -198,12 +202,17 @@ def _attributes(
     for clef in sorted((i for i in items if isinstance(i, m.Clef)), key=lambda c: c.staff):
         clef_xml = _sub(xml, "clef", number=str(clef.staff))
         _sub(clef_xml, "sign", clef.sign)
-        _sub(clef_xml, "line", clef.line)
+        if clef.line:
+            _sub(clef_xml, "line", clef.line)
         if clef.octave_change != 0:
             _sub(clef_xml, "clef-octave-change", clef.octave_change)
     for details in (i for i in items if isinstance(i, m.StaffDetails)):
-        printed = "yes" if details.print_object else "no"
-        _sub(xml, "staff-details", number=str(details.staff), **{"print-object": printed})
+        staff_details = _sub(xml, "staff-details", number=str(details.staff))
+        if details.staff_lines is not None:
+            _sub(staff_details, "staff-lines", details.staff_lines)
+        else:
+            printed = "yes" if details.print_object else "no"
+            staff_details.set("print-object", printed)
     for rest in (i for i in items if isinstance(i, m.MultipleRest)):
         _sub(_sub(xml, "measure-style"), "multiple-rest", rest.measures)
 

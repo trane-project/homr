@@ -131,10 +131,14 @@ def vertical_pairs(staffs: list[Staff]) -> list[tuple[int, int]]:
     order = sorted(range(len(staffs)), key=lambda i: staffs[i].min_y)
     pairs = []
     for position, i in enumerate(order):
+        if staffs[i].is_rhythm_staff:
+            continue
         below = [
             j
             for j in order[position + 1 :]
-            if overlaps_horizontally(staffs[i], staffs[j]) and staffs[j].min_y > staffs[i].min_y
+            if not staffs[j].is_rhythm_staff
+            and overlaps_horizontally(staffs[i], staffs[j])
+            and staffs[j].min_y > staffs[i].min_y
         ]
         if below:
             pairs.append((i, min(below, key=lambda j: staffs[j].min_y)))
@@ -225,9 +229,15 @@ def group_staffs(
         return i
 
     for (i, j), p in zip(pairs, probabilities, strict=True):
+        if staffs[i].is_rhythm_staff or staffs[j].is_rhythm_staff:
+            continue
         if p[SEPARATE] < 0.5:  # noqa: PLR2004
             system_of[find(j)] = find(i)
-    grand_staffs = {pairs[k][0]: pairs[k][1] for k in _select_grand_staffs(pairs, probabilities)}
+    grand_staffs = {
+        pairs[k][0]: pairs[k][1]
+        for k in _select_grand_staffs(pairs, probabilities)
+        if not staffs[pairs[k][0]].is_rhythm_staff and not staffs[pairs[k][1]].is_rhythm_staff
+    }
     lower_staffs = set(grand_staffs.values())
     systems: dict[int, list[Staff]] = {}
     for i, staff in enumerate(staffs):
@@ -239,7 +249,10 @@ def group_staffs(
     uncertain = {
         find(i)
         for (i, j), p in zip(pairs, probabilities, strict=True)
-        if find(i) == find(j) and p[SEPARATE] > 1 - certain_probability
+        if not staffs[i].is_rhythm_staff
+        and not staffs[j].is_rhythm_staff
+        and find(i) == find(j)
+        and p[SEPARATE] > 1 - certain_probability
     }
     result = [
         MultiStaff(system, [], certain=len(system) > 1 and root not in uncertain)
@@ -317,7 +330,13 @@ def horizontal_pairs(staffs: list[Staff]) -> list[tuple[int, int]]:
     """Each staff with the closest staff right of it in the same row."""
     pairs = []
     for i, left in enumerate(staffs):
-        right = [j for j, staff in enumerate(staffs) if j != i and is_same_row(left, staff)]
+        if left.is_rhythm_staff:
+            continue
+        right = [
+            j
+            for j, staff in enumerate(staffs)
+            if j != i and not staff.is_rhythm_staff and is_same_row(left, staff)
+        ]
         if right:
             pairs.append((i, min(right, key=lambda j: staffs[j].min_x)))
     return pairs
@@ -384,6 +403,7 @@ def join_pieces(left: Staff, right: Staff) -> Staff:
     grid = list(left.grid) + [p for p in right.grid if p.x > left.max_x]
     joined = Staff(grid)
     joined.symbols = left.symbols + right.symbols
+    joined.is_rhythm_staff = left.is_rhythm_staff or right.is_rhythm_staff
     return joined
 
 

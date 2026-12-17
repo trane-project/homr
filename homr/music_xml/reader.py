@@ -26,6 +26,11 @@ def read_part(xml: ET.Element, strict: bool = True) -> m.Part:
             part.divisions = measure.divisions
         part.has_two_staves |= any(n.staff == 2 for n in measure.notes())
         part.measures.append(measure)
+    part.is_rhythm_staff = any(
+        isinstance(item, m.StaffDetails) and item.staff_lines == 1
+        for measure in part.measures
+        for item in measure.items
+    )
     return part
 
 
@@ -81,7 +86,7 @@ class _MeasureReader:
         note.is_hidden = not _visible(xml) or any(
             _text(head) == "none" for head in xml.findall("notehead")
         )
-        pitch, rest = xml.find("pitch"), xml.find("rest")
+        pitch, rest, unpitched = xml.find("pitch"), xml.find("rest"), xml.find("unpitched")
         if pitch is not None:
             alter = _text(pitch.find("alter"))
             note.pitch = m.Pitch(
@@ -91,6 +96,13 @@ class _MeasureReader:
             note.is_measure_rest = rest.get("measure") == "yes"
         else:
             note.is_unpitched = True
+            if unpitched is not None:
+                note.unpitched_display_step = _text(
+                    unpitched.find("display-step"), note.unpitched_display_step
+                )
+                note.unpitched_display_octave = _text(
+                    unpitched.find("display-octave"), note.unpitched_display_octave
+                )
         if xml.find("duration") is not None:
             note.duration = _int(xml.find("duration"))
         note.type = xml.findtext("type")
@@ -134,7 +146,15 @@ class _MeasureReader:
             self.measure.items.append(m.Time(beats, beat_type, self.time))
         for details in xml.findall("staff-details"):
             staff = int(details.get("number", "1"))
-            self.measure.items.append(m.StaffDetails(staff, _visible(details), self.time))
+            staff_lines = details.find("staff-lines")
+            self.measure.items.append(
+                m.StaffDetails(
+                    staff,
+                    _visible(details),
+                    self.time,
+                    _int(staff_lines) if staff_lines is not None else None,
+                )
+            )
         for rest in xml.findall("measure-style/multiple-rest"):
             self.measure.items.append(m.MultipleRest(_int(rest), self.time))
 

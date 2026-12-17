@@ -5,6 +5,7 @@ accidentals, stems, beams), and homr/music_xml/writer.py writes the XML.
 """
 
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 
 from homr.music_xml import model as m
 from homr.music_xml.builder import PartBuilder
@@ -33,7 +34,7 @@ class XmlGeneratorArguments:
 
 def generate_xml(
     args: XmlGeneratorArguments,
-    staffs: list[list[EncodedSymbol]],
+    staffs: Sequence[list[EncodedSymbol]],
     title: str,
     inherited_times: list[TimeSignature | None] | None = None,
     lower_staves: list[bool] | None = None,
@@ -52,27 +53,35 @@ def generate_xml(
     root.append(build_identification())
     root.append(build_defaults(args))
     in_score = lower_staves or []
+    lower_flags = parts_with_lower_staff([staffs])
+    entries = []
+    for index, staff in enumerate(staffs):
+        is_rhythm = bool(getattr(staff, "is_rhythm_staff", False))
+        if is_rhythm and not any(symbol.rhythm.startswith("note") for symbol in staff):
+            continue
+        has_lower = lower_flags[index] or (index < len(in_score) and in_score[index])
+        entries.append((staff, is_rhythm, has_lower))
     parts = [
-        m.Part(get_part_id(index), has_lower_staff or (index < len(in_score) and in_score[index]))
-        for index, has_lower_staff in enumerate(parts_with_lower_staff([staffs]))
+        m.Part(get_part_id(index), has_lower, is_rhythm_staff=is_rhythm)
+        for index, (_, is_rhythm, has_lower) in enumerate(entries)
     ]
-    root.append(build_part_list([part.has_two_staves for part in parts]))
+    root.append(build_part_list(parts))
     metronome = None
     if args.metronome:
         metronome = m.Metronome(args.metronome, args.tempo if args.tempo else args.metronome)
-    for index, (part, staff) in enumerate(zip(parts, staffs, strict=True)):
+    for index, (staff, _, _) in enumerate(entries):
         inherited = None
         if inherited_times and index < len(inherited_times):
             inherited = inherited_times[index]
-        PartBuilder(staff, part, metronome if index == 0 else None, inherited).build()
+        PartBuilder(staff, parts[index], metronome if index == 0 else None, inherited).build()
         for complete in PASSES:
-            complete(part)
+            complete(parts[index])
     shorten_measure_rests_in_pickup(parts)
     root.extend(write_part(part) for part in parts)
     return root
 
 
-def parts_with_lower_staff(pages: list[list[list[EncodedSymbol]]]) -> list[bool]:
+def parts_with_lower_staff(pages: Sequence[Sequence[Sequence[EncodedSymbol]]]) -> list[bool]:
     """Per part, whether one of the pages has a lower staff in it."""
     lower = [False] * max((len(page) for page in pages), default=0)
     for page in pages:
@@ -121,25 +130,30 @@ def get_part_id(index: int) -> str:
     return "P" + str(index + 1)
 
 
-def _part_metadata(has_two_staves: bool) -> tuple[str, str, str, int]:
+def _part_metadata(
+    has_two_staves: bool, is_rhythm_staff: bool = False
+) -> tuple[str, str, str, int]:
     """Return (part_name, instrument_name, instrument_sound, midi_program) for a part.
 
     We classify by staff layout only:
+    - rhythm staffs -> no printed name
     - single-staff parts -> Voice
     - two-staff parts -> Piano
     midi_program is 1-based (MusicXML: 1-128; 1 = Acoustic Grand Piano, 54 = Voice Oohs).
     """
+    if is_rhythm_staff:
+        return ("", "", "", 54)
     if has_two_staves:
         return ("Piano", "Piano", "keyboard.piano", 1)
     return ("Voice", "Voice", "voice", 54)
 
 
-def build_part_list(has_two_staves_by_part: list[bool]) -> ET.Element:
+def build_part_list(parts: list[m.Part]) -> ET.Element:
     part_list = ET.Element("part-list")
-    for part, has_two_staves in enumerate(has_two_staves_by_part):
+    for part, part_model in enumerate(parts):
         part_id = get_part_id(part)
         part_name_str, instrument_name_str, instrument_sound_str, midi_program = _part_metadata(
-            has_two_staves
+            part_model.has_two_staves, part_model.is_rhythm_staff
         )
         score_part = ET.SubElement(part_list, "score-part", id=part_id)
         ET.SubElement(score_part, "part-name").text = part_name_str

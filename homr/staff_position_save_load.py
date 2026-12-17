@@ -25,7 +25,12 @@ def save_staff_positions(
             centerx = x1 + width / 2
             centery = y1 + height / 2
             img_height, img_width = shape
-            staff_class = "1" if staff.is_grandstaff else "0"
+            if staff.is_rhythm_staff:
+                staff_class = "2"
+            elif staff.is_grandstaff:
+                staff_class = "1"
+            else:
+                staff_class = "0"
             coordinate = (
                 staff_class
                 + " "
@@ -58,7 +63,8 @@ def load_staff_positions(
                 continue  # Ignore invalid lines
 
             staff_class, norm_centerx, norm_centery, norm_width, norm_height = map(float, parts)
-            is_grandstaff = staff_class != 0
+            is_grandstaff = staff_class == 1
+            is_rhythm_staff = staff_class == 2
 
             width = norm_width * img_width
             height = norm_height * img_height
@@ -77,6 +83,7 @@ def load_staff_positions(
                 staff = dummy_staff_from_rect(bounding_box, image.shape)
                 if staff is not None:
                     staff.is_grandstaff = is_grandstaff
+                    staff.is_rhythm_staff = is_rhythm_staff
                     staffs.append(MultiStaff([staff], []))
                 continue
 
@@ -86,6 +93,7 @@ def load_staff_positions(
             min_staff_width = 10
             if staff is not None and staff.max_x - staff.min_x > min_staff_width:
                 staff.is_grandstaff = is_grandstaff
+                staff.is_rhythm_staff = is_rhythm_staff
                 staffs.append(MultiStaff([staff], []))
         except Exception as e:
             eprint("Skipping staff due to error:", e)
@@ -133,7 +141,7 @@ def detect_staff_simple(debug: Debug, img: NDArray, crop_area: BoundingBox) -> S
 def dummy_staff_from_rect(box: BoundingBox, shape: tuple[int, ...]) -> Staff | None:
     x1, y1, x2, y2 = box.box
     x1 = max(0, x1 - 50)
-    x2 = min(shape[0], x2 + 50)
+    x2 = min(shape[1], x2 + 50)
     points = []
     height = y2 - y1
     for x in range(int(x1), int(x2), 10):

@@ -1,26 +1,39 @@
+import os
+import tempfile
 import unittest
 
 import cv2
 import numpy as np
 
 from homr.bounding_boxes import RotatedBoundingBox
-from homr.model import Staff, StaffPoint
+from homr.debug import Debug
+from homr.model import MultiStaff, Staff, StaffPoint
 from homr.staff_detection import (
     RawStaff,
     StaffAnchor,
     StaffLineSegment,
     connect_staff_lines,
+    detect_staff,
     estimate_unit_size_from_clefs,
     filter_neighbor_page,
     find_horizontal_lines,
     merge_staffs_in_same_row,
 )
+from homr.staff_position_save_load import load_staff_positions, save_staff_positions
 
 
 def makeBoundingBox(x: float, y: float) -> RotatedBoundingBox:
     w, h = 40.0, 2.0
     angle = 0.0
     return RotatedBoundingBox(((x, y), (w, h), angle), np.array([]))
+
+
+def make_box(
+    center_x: float, center_y: float, width: float, height: float, angle: float = 0.0
+) -> RotatedBoundingBox:
+    box = ((center_x, center_y), (width, height), angle)
+    contour = cv2.boxPoints(box).astype(np.int32).reshape(-1, 1, 2)
+    return RotatedBoundingBox(box, contour)
 
 
 def make_staff(min_x: float, max_x: float, top: float) -> Staff:
@@ -106,3 +119,80 @@ class TestStaffDetection(unittest.TestCase):
 
         self.assertAlmostEqual(10, estimate_unit_size_from_clefs(lines, [clef]) or 0, delta=0.5)
         self.assertIsNone(estimate_unit_size_from_clefs(lines, []))
+
+
+def make_rhythm_lines() -> tuple[list[RotatedBoundingBox], list[RotatedBoundingBox], np.ndarray]:
+    positions = ((150, 100), (280, 100), (410, 100), (540, 100), (670, 100), (760, 80))
+    fragments = [make_box(center_x, 150, width, 4) for center_x, width in positions]
+    bars = [make_box(300, 150, 5, 50), make_box(725, 150, 5, 50)]
+    image = np.zeros((300, 900), dtype=np.uint8)
+    image[148:152, 100:801] = 1
+    return fragments, bars, image
+
+
+class TestRhythmStaffDetection(unittest.TestCase):
+    def test_detect_staff_finds_rhythm_staff(self) -> None:
+        fragments, bars, image = make_rhythm_lines()
+        debug = Debug(np.zeros((300, 900, 3), dtype=np.uint8), "test.png", False)
+
+        staffs = detect_staff(debug, image, fragments, [], bars)
+        self.assertEqual(1, len(staffs))
+        self.assertTrue(staffs[0].is_rhythm_staff)
+        self.assertLess(staffs[0].min_y, 150)
+        self.assertGreater(staffs[0].max_y, 150)
+
+    def test_detect_staff_ignores_five_line_staff_with_bar_lines(self) -> None:
+        ys = (100, 120, 140, 160, 180)
+        fragments = [make_box(450, y, 700, 4) for y in ys]
+        bars = [make_box(300, 140, 5, 90), make_box(700, 140, 5, 90)]
+        image = np.zeros((300, 900), dtype=np.uint8)
+        for y in ys:
+            image[y - 1 : y + 2, 100:801] = 1
+        debug = Debug(np.zeros((300, 900, 3), dtype=np.uint8), "test.png", False)
+
+        staffs = detect_staff(debug, image, fragments, [], bars)
+        self.assertFalse(any(staff.is_rhythm_staff for staff in staffs))
+
+    def test_single_bare_horizontal_line_is_detected_but_dropped_later(self) -> None:
+        # Detection accepts a single rhythm line without notes; the output stage drops empty rhythm
+        # staves so this does not become a part or instrument.
+        fragments = [make_box(450, 150, 700, 4)]
+        bars = [make_box(300, 150, 5, 50), make_box(650, 150, 5, 50)]
+        image = np.zeros((300, 900), dtype=np.uint8)
+        image[148:152, 100:801] = 1
+        debug = Debug(np.zeros((300, 900, 3), dtype=np.uint8), "test.png", False)
+
+        staffs = detect_staff(debug, image, fragments, [], bars)
+        self.assertEqual(1, len(staffs))
+        self.assertTrue(staffs[0].is_rhythm_staff)
+
+    def test_rhythm_staff_sidecar_round_trip(self) -> None:
+        image = np.zeros((300, 900, 3), dtype=np.uint8)
+        staff = make_staff(100, 500, 100)
+        staff.is_rhythm_staff = True
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "staffs.txt")
+            save_staff_positions([MultiStaff([staff], [])], (300, 900), path)
+            loaded = load_staff_positions(Debug(image, "test.png", False), image, path, 0)
+
+        self.assertEqual(1, len(loaded))
+        self.assertTrue(loaded[0].staffs[0].is_rhythm_staff)
+
+    def test_detect_staff_finds_rhythm_staff_next_to_normal_staff(self) -> None:
+        # Normal five-line staff on the left, sharing the row with a rhythm staff on the right.
+        normal_ys = (100, 120, 140, 160, 180)
+        normal_fragments = [make_box(350, y, 500, 4) for y in normal_ys]
+        rhythm_positions = ((810, 100), (950, 100), (1090, 100), (1210, 80))
+        rhythm_fragments = [make_box(x, 140, width, 4) for x, width in rhythm_positions]
+        bars = [make_box(300, 140, 5, 90), make_box(1000, 140, 5, 50)]
+        image = np.zeros((300, 1400), dtype=np.uint8)
+        for y in normal_ys:
+            image[y - 1 : y + 3, 100:601] = 1
+        image[138:142, 760:1251] = 1
+        debug = Debug(np.zeros((300, 1400, 3), dtype=np.uint8), "test.png", False)
+
+        staffs = detect_staff(debug, image, normal_fragments + rhythm_fragments, [], bars)
+        rhythm_staffs = [staff for staff in staffs if staff.is_rhythm_staff]
+        normal_staffs = [staff for staff in staffs if not staff.is_rhythm_staff]
+        self.assertEqual(1, len(rhythm_staffs))
+        self.assertEqual(1, len(normal_staffs))

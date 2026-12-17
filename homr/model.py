@@ -275,6 +275,7 @@ class Staff(DebugDrawable):
         self.average_unit_size = np.median([p.average_unit_size for p in grid])
         self.symbols: list[SymbolOnStaff] = []
         self.is_grandstaff = False
+        self.is_rhythm_staff = False
         self._y_tolerance = constants.max_number_of_ledger_lines * self.average_unit_size
 
     def is_on_staff_zone(self, item: AngledBoundingBox) -> bool:
@@ -302,6 +303,7 @@ class Staff(DebugDrawable):
         result.symbols.extend(self.symbols)
         result.symbols.extend(other.symbols)
         result.is_grandstaff = True
+        result.is_rhythm_staff = self.is_rhythm_staff or other.is_rhythm_staff
         return result
 
     def split(self) -> tuple["Staff", "Staff"] | None:
@@ -354,7 +356,9 @@ class Staff(DebugDrawable):
         if max_x >= 0 and max_x > grid[-1].x:
             grid.append(StaffPoint(max_x, grid[-1].y, grid[-1].angle))
 
-        return Staff(grid)
+        result = Staff(grid)
+        result.is_rhythm_staff = self.is_rhythm_staff
+        return result
 
     def __str__(self) -> str:
         return "Staff(" + str.join(", ", [str(s) for s in self.symbols]) + ")"
@@ -363,7 +367,9 @@ class Staff(DebugDrawable):
         return str(self)
 
     def copy(self) -> "Staff":
-        return Staff(self.grid)
+        copy = Staff(self.grid)
+        copy.is_rhythm_staff = self.is_rhythm_staff
+        return copy
 
     def transform_coordinates(
         self, transformation: Callable[[tuple[float, float]], tuple[float, float]]
@@ -371,6 +377,7 @@ class Staff(DebugDrawable):
         copy = Staff([point.transform_coordinates(transformation) for point in self.grid])
         copy.symbols = [symbol.transform_coordinates(transformation) for symbol in self.symbols]
         copy.is_grandstaff = self.is_grandstaff
+        copy.is_rhythm_staff = self.is_rhythm_staff
         return copy
 
 

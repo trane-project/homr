@@ -60,13 +60,35 @@ def _as_triplet(symbol: EncodedSymbol) -> EncodedSymbol:
     return result
 
 
-def _split_into_measures(symbols: list[EncodedSymbol]) -> list[Measure]:
+def _time_signature_length(rhythm: str) -> Fraction | None:
+    if not rhythm.startswith("timeSignature"):
+        return None
+    numerator, denominator = rhythm.removeprefix("timeSignature").split("/")
+    if not numerator:
+        return None
+    return Fraction(int(numerator), int(denominator))
+
+
+def _split_into_measures(
+    symbols: list[EncodedSymbol],
+) -> tuple[list[Measure], list[Fraction | None]]:
     index_of = {id(symbol): i for i, symbol in enumerate(symbols)}
     measures: list[Measure] = [[]]
+    measure_lengths: list[Fraction | None] = [None]
+    active_length: Fraction | None = None
     for chord in sort_token_chords(symbols):
+        time_signature = next(
+            (symbol for symbol in chord if symbol.rhythm.startswith("timeSignature")), None
+        )
+        if time_signature is not None:
+            length = _time_signature_length(time_signature.rhythm)
+            if length is not None:
+                active_length = length
+                measure_lengths[-1] = length
         rhythm = chord[0].rhythm
         if "barline" in rhythm or "repeat" in rhythm:
             measures.append([])
+            measure_lengths.append(active_length)
         elif rhythm.startswith(("note", "rest")) and not rhythm.endswith("m"):
             measures[-1].append(
                 [
@@ -75,7 +97,7 @@ def _split_into_measures(symbols: list[EncodedSymbol]) -> list[Measure]:
                     if symbol.rhythm.startswith(("note", "rest"))
                 ]
             )
-    return measures
+    return measures, measure_lengths
 
 
 def _play(
@@ -103,7 +125,11 @@ def _play(
             sounding = [end for end in sounding if end > clock]
 
 
-def _count_breaks(measure: Measure, triplets: frozenset[int] = frozenset()) -> tuple[int, Fraction]:
+def _count_breaks(
+    measure: Measure,
+    triplets: frozenset[int] = frozenset(),
+    expected_length: Fraction | None = None,
+) -> tuple[int, Fraction]:
     """
     Counts the places where a voice does not carry on exactly where its previous note
     ended, and the voices which end before the measure does.
@@ -128,6 +154,13 @@ def _count_breaks(measure: Measure, triplets: frozenset[int] = frozenset()) -> t
             if end != end_of_measure:
                 breaks += 1
                 size += end_of_measure - end
+        if (
+            expected_length is not None
+            and len(end_of_voice) == 1
+            and end_of_measure != expected_length
+        ):
+            breaks += 1
+            size += abs(end_of_measure - expected_length)
     return breaks, size
 
 
@@ -214,20 +247,31 @@ def _add_following_three(
     return longer
 
 
-def _choose_triplets(measure: Measure, symbols: list[EncodedSymbol]) -> list[frozenset[int]]:
+def _choose_triplets(
+    measure: Measure,
+    symbols: list[EncodedSymbol],
+    expected_length: Fraction | None = None,
+) -> list[frozenset[int]]:
     """
     Takes threes as triplets, the most helpful first, as long as each of them
-    leaves fewer places in the measure where a voice does not carry on.
+    leaves fewer places in the measure where a voice does not carry on. A
+    single-voice measure whose length does not match the page's usual measure
+    counts as such a place.
     """
     chosen: list[frozenset[int]] = []
     triplets: frozenset[int] = frozenset()
-    breaks = _count_breaks(measure)
+    breaks = _count_breaks(measure, expected_length=expected_length)
     if breaks[0] == 0 or _get_length(measure) > _MAX_MEASURE_LENGTH:
         return []
     threes = _find_threes(measure, symbols)
     while True:
         trials = [
-            (_count_breaks(measure, triplets | indices), off_beat, sorted(indices), indices)
+            (
+                _count_breaks(measure, triplets | indices, expected_length),
+                off_beat,
+                sorted(indices),
+                indices,
+            )
             for indices, off_beat in threes
             if not indices & triplets
         ]
@@ -256,14 +300,33 @@ def restore_unmarked_triplets(symbols: list[EncodedSymbol]) -> list[EncodedSymbo
     Takes the symbols of one voice of a page and returns them with the triplets
     which were read as plain notes restored.
     """
-    measures = _split_into_measures(symbols)
-    chosen = [_choose_triplets(measure, symbols) for measure in measures]
+    measures, measure_lengths = _split_into_measures(symbols)
+    lengths = Counter(length for measure in measures if (length := _get_length(measure)) > 0)
+    expected_length = (
+        min(lengths, key=lambda length: (-lengths[length], length)) if lengths else None
+    )
+    expected_lengths = []
+    for index, (measure, measure_length) in enumerate(zip(measures, measure_lengths)):
+        expected = measure_length if measure_length is not None else expected_length
+        if index == 0 and expected is not None and _get_length(measure) < expected:
+            expected = None
+        expected_lengths.append(expected)
+    chosen = [
+        _choose_triplets(measure, symbols, expected)
+        for measure, expected in zip(measures, expected_lengths)
+    ]
+    single_voice_measures = {
+        index
+        for index, measure in enumerate(measures)
+        if len({voice for chord in measure for voice, _, _ in chord}) == 1
+    }
     shown = _count_by_note_value(symbols, chosen)
     triplets = {
         index
-        for in_measure in chosen
+        for measure_index, in_measure in enumerate(chosen)
         for indices in in_measure
-        if shown[_note_value(symbols, indices)] >= _MIN_TRIPLETS_ON_A_PAGE
+        if measure_index in single_voice_measures
+        or shown[_note_value(symbols, indices)] >= _MIN_TRIPLETS_ON_A_PAGE
         for index in indices
     }
     return [_as_triplet(symbol) if i in triplets else symbol for i, symbol in enumerate(symbols)]

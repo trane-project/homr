@@ -78,7 +78,14 @@ def _possible_grandstaffs(
     for i, (upper, lower) in enumerate(itertools.pairwise(flat_staffs)):
         gap = measured[i]
         unit_size = min(upper.average_unit_size, lower.average_unit_size)
-        if upper.is_grandstaff or lower.is_grandstaff or gap is None or gap > max_gap * unit_size:
+        if (
+            upper.is_grandstaff
+            or lower.is_grandstaff
+            or upper.is_rhythm_staff
+            or lower.is_rhythm_staff
+            or gap is None
+            or gap > max_gap * unit_size
+        ):
             continue
         neighbors = [
             gaps[j]
@@ -113,6 +120,8 @@ def _fit_to_layout(
             and i + 1 < len(staffs)
             and not staffs[i].is_grandstaff
             and not staffs[i + 1].is_grandstaff
+            and not staffs[i].is_rhythm_staff
+            and not staffs[i + 1].is_rhythm_staff
             and (id(staffs[i]), id(staffs[i + 1])) in grandstaffs
         ):
             result.append(staffs[i].merge(staffs[i + 1]))
@@ -321,6 +330,8 @@ def _convert_to_layout(row: MultiStaff, layout: tuple[bool, ...]) -> MultiStaff 
     """
     if _layout(row) == layout:
         return row
+    if any(staff.is_rhythm_staff for staff in row.staffs):
+        return None
     single_staffs: list[Staff] = []
     for staff in row.staffs:
         parts = staff.split() if staff.is_grandstaff else (staff,)
@@ -385,7 +396,11 @@ def _ensure_same_number_of_staffs(staffs: list[MultiStaff]) -> list[MultiStaff]:
 
 def repair_systems(debug: Debug, staffs: list[MultiStaff]) -> list[MultiStaff]:
     """Repairs the grouping of staffs into systems, see _ensure_same_number_of_staffs."""
-    staffs = _ensure_same_number_of_staffs(staffs)
+    # Rhythm staffs are single staff parts of their own, keep them out of the layout repair.
+    rhythm_rows = [row for row in staffs if any(s.is_rhythm_staff for s in row.staffs)]
+    other_rows = [row for row in staffs if not any(s.is_rhythm_staff for s in row.staffs)]
+    repaired = _ensure_same_number_of_staffs(other_rows) if other_rows else []
+    staffs = sorted(rhythm_rows + repaired, key=lambda row: row.staffs[0].min_y)
     eprint("Systems after the repair of the layout:", [len(staff.staffs) for staff in staffs])
     debug.write_bounding_boxes_alternating_colors("systems", staffs)
     return staffs

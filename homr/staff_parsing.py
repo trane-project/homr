@@ -16,7 +16,7 @@ from homr.staff_parsing_tromr import parse_staff_tromr
 from homr.staff_regions import StaffRegions
 from homr.system_repair import _layout
 from homr.transformer.configs import Config, default_config
-from homr.transformer.vocabulary import EncodedSymbol, remove_duplicated_symbols
+from homr.transformer.vocabulary import EncodedSymbol, empty, remove_duplicated_symbols
 from homr.triplet_restoration import restore_unmarked_triplets
 from homr.type_definitions import NDArray
 
@@ -149,7 +149,10 @@ def prepare_staff_image(
     region_step2 = np.array(region) - np.array([*top_left, *top_left])
     top_left = top_left / scaling_factor
     staff = _dewarp_staff(staff, None, top_left, scaling_factor)
-    dewarp = dewarp_staff_image(staff_image, staff, index, debug)
+    if staff.is_rhythm_staff:
+        dewarp = StaffDewarping(None)
+    else:
+        dewarp = dewarp_staff_image(staff_image, staff, index, debug)
     staff_image = dewarp.dewarp(staff_image)
     staff_image, top_left = crop_image_and_return_new_top(staff_image, *region_step2)
     undo_crop2 = undo_crop(*top_left)
@@ -228,6 +231,16 @@ def _get_symbol_center(symbol: EncodedSymbol) -> tuple[float, float] | None:
     return float(center[0]), float(center[1])
 
 
+def _clean_rhythm_symbols(symbols: list[EncodedSymbol]) -> list[EncodedSymbol]:
+    """Remove pitch-specific symbols from a rhythm staff and keep it on its only staff."""
+    result = []
+    for symbol in symbols:
+        if symbol.rhythm.startswith(("clef", "keySignature", "octaveShift")):
+            continue
+        result.append(symbol.to_upper_position().change_lift(empty))
+    return result
+
+
 def parse_staff_image(
     debug: Debug,
     index: int,
@@ -243,6 +256,8 @@ def parse_staff_image(
     eprint("Running TrOmr inference on staff image", index)
     result = parse_staff_tromr(staff_image=staff_image, staff=transformed_staff, config=config)
     result = read_numbers(staff_image, result, transformed_staff)
+    if staff.is_rhythm_staff:
+        result = _clean_rhythm_symbols(result)
     for symbol in result:
         center = _get_symbol_center(symbol)
         if center is not None:
@@ -348,7 +363,15 @@ def _measure_rests_like(
 
 
 def _clean_up_voice(symbols: list[EncodedSymbol]) -> list[EncodedSymbol]:
-    return restore_unmarked_triplets(remove_duplicated_symbols(symbols))
+    return remove_duplicated_symbols(restore_unmarked_triplets(symbols))
+
+
+class ParsedStaff(list[EncodedSymbol]):
+    """The tokens of one part and whether it came from a rhythm staff."""
+
+    def __init__(self, symbols: list[EncodedSymbol], is_rhythm_staff: bool = False) -> None:
+        super().__init__(symbols)
+        self.is_rhythm_staff = is_rhythm_staff
 
 
 def parse_staffs(
@@ -358,7 +381,7 @@ def parse_staffs(
     config: Config,
     selected_staff: int = -1,
     page_to_input_image: PointMapping = identity,
-) -> list[list[EncodedSymbol]]:
+) -> list[ParsedStaff]:
     """
     Dewarps each staff and then runs it through an algorithm which extracts
     the rhythm and pitch information.
@@ -383,6 +406,7 @@ def parse_staffs(
     layout = next(_layout(row) for row in staffs if len(row.staffs) == number_of_voices)
     i = 0
     results: dict[tuple[int, int], list[EncodedSymbol]] = {}
+    rhythm_voices: set[int] = set()
     regions = StaffRegions(staffs)
     for voice in range(number_of_voices):
         for staff_index, row in enumerate(staffs):
@@ -400,9 +424,11 @@ def parse_staffs(
             if len(result_staff) == 0:
                 eprint("Skipping empty staff", i - 1)
                 continue
+            if staff.is_rhythm_staff:
+                rhythm_voices.add(voice)
             results[(staff_index, voice)] = result_staff
 
-    voices = []
+    parsed: list[ParsedStaff] = []
     for voice in range(number_of_voices):
         result_for_voice = []
         for staff_index, slots in enumerate(parts):
@@ -423,5 +449,5 @@ def parse_staffs(
             result_for_voice.extend(symbols)
             result_for_voice.append(EncodedSymbol("newline"))
 
-        voices.append(_clean_up_voice(result_for_voice))
-    return voices
+        parsed.append(ParsedStaff(_clean_up_voice(result_for_voice), voice in rhythm_voices))
+    return parsed

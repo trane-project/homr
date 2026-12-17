@@ -28,8 +28,11 @@ class Slur:
 class Note:
     staff: int
     voice: int
-    pitch: Pitch | None = None  # None for a rest
-    is_unpitched: bool = False  # read: neither pitch nor rest, e.g. percussion
+    pitch: Pitch | None = None  # None for a rest or an unpitched note
+    is_unpitched: bool = False  # neither pitch nor rest, e.g. on a rhythm staff
+    # Display position of an unpitched notehead on the one-line staff.
+    unpitched_display_step: str = "E"
+    unpitched_display_octave: str = "4"
     is_hidden: bool = False  # read: not printed, or without notehead
     has_notations: bool = False  # read: has a printed <notations>
     is_chord: bool = False
@@ -64,7 +67,7 @@ class Note:
 
     @property
     def is_rest(self) -> bool:
-        return self.pitch is None
+        return self.pitch is None and not self.is_unpitched
 
     @property
     def is_second_voice(self) -> bool:
@@ -103,11 +106,12 @@ class MultipleRest:
 
 @dataclass
 class StaffDetails:
-    """Whether a staff of the part is printed, from here on."""
+    """Staff settings, e.g. whether it is printed or how many lines it has."""
 
     staff: int
     print_object: bool
     time: int = 0
+    staff_lines: int | None = None
 
 
 Attribute = Clef | Key | Time | MultipleRest | StaffDetails
@@ -215,3 +219,4 @@ class Part:
     has_two_staves: bool
     measures: list[Measure] = field(default_factory=list)
     divisions: int = 0  # per quarter note
+    is_rhythm_staff: bool = False

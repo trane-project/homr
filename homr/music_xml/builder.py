@@ -96,6 +96,10 @@ class PartBuilder:
         self.time = 0  # of the current group, in divisions
         self.rest_measures = 0  # measures a multi-measure rest still covers
         self.measure = m.Measure(1)
+        if part.is_rhythm_staff:
+            # A rhythm staff is a printed single-line staff without clef or key.
+            self.measure.items.append(m.StaffDetails(1, True, 0, staff_lines=1))
+            self.measure.items.append(m.Clef(1, "none", "", 0))
         part.divisions = self.division // 4
         # Per system of this page, whether its staff image has a lower staff
         self.lower_staff_shown = self.systems_with_lower_staff()
@@ -220,6 +224,8 @@ class PartBuilder:
             self.show_lower_staff()
 
     def on_clef(self, group: SymbolChord, _: int) -> None:
+        if self.part.is_rhythm_staff:
+            return
         for clef in group.symbols:
             if clef.rhythm.startswith("clef"):
                 sign_and_line = clef.rhythm.split("_")[1]
@@ -230,6 +236,8 @@ class PartBuilder:
                 self.clef_octaves[staff] = octaves
 
     def on_key(self, group: SymbolChord, _: int) -> None:
+        if self.part.is_rhythm_staff:
+            return
         fifths = int(group.symbols[0].rhythm.split("_")[1])
         self.measure.items.append(m.Key(fifths, time=self.time))
 
@@ -328,6 +336,8 @@ class PartBuilder:
             self.measure.items.append(m.Dynamics(get_staff(symbol), marks, self.time))
 
     def octave_shift(self, symbol: EncodedSymbol) -> None:
+        if self.part.is_rhythm_staff:
+            return
         staff = get_staff(symbol)
         if self.shift_octaves.get(staff, 0) != 0:
             self.measure.items.append(m.OctaveShift(staff, "stop", "above", self.time))
@@ -366,7 +376,7 @@ class PartBuilder:
         return result
 
     def note(self, symbol: EncodedSymbol, layer: int, is_chord: bool, start: int) -> m.Note:
-        staff = get_staff(symbol)
+        staff = 1 if self.part.is_rhythm_staff else get_staff(symbol)
         duration = symbol.get_duration()
         voice = get_xml_voice(staff, layer)
         note = m.Note(staff=staff, voice=voice, is_chord=is_chord, start=start)
@@ -374,6 +384,8 @@ class PartBuilder:
         note.position = symbol.position
         if symbol.pitch == empty:
             note.is_measure_rest = duration.fraction.numerator == 0
+        elif self.part.is_rhythm_staff:
+            note.is_unpitched = True
         elif symbol.pitch == nonote:
             eprint("WARNING note without pitch", symbol)
         else:
@@ -396,7 +408,7 @@ class PartBuilder:
         if duration.actual_notes != duration.normal_notes:
             note.time_modification = (duration.actual_notes, duration.normal_notes)
         slurs, beam = split_slur_and_beam(symbol.slur)
-        if beam in mapping.BEAMS and note.pitch is not None:
+        if beam in mapping.BEAMS and not note.is_rest:
             note.beam_state = mapping.BEAMS[beam]  # completed by passes.convert_beams
         self.add_articulations(note, symbol.articulation)
         self.add_slurs(note, slurs, staff)

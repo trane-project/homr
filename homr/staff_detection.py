@@ -100,8 +100,14 @@ class StaffAnchor(DebugDrawable):
     This is a crucial step as it allows us to then build the complete staff.
     """
 
-    def __init__(self, staff_lines: list[StaffLineSegment], symbol: RotatedBoundingBox):
+    def __init__(
+        self,
+        staff_lines: list[StaffLineSegment],
+        symbol: RotatedBoundingBox,
+        is_rhythm_staff: bool = False,
+    ):
         self.staff_lines = staff_lines
+        self.is_rhythm_staff = is_rhythm_staff
         y_positions = sorted(
             [
                 line.staff_fragments[0].get_center_extrapolated(symbol.center[0])
@@ -155,6 +161,7 @@ class RawStaff(RotatedBoundingBox):
         self.staff_id = staff_id
         self.lines = lines
         self.anchors = anchors
+        self.is_rhythm_staff = any(anchor.is_rhythm_staff for anchor in anchors)
         self.min_x = self.center[0] - self.size[0] / 2
         self.max_x = self.center[0] + self.size[0] / 2
         self.min_y = self.center[1] - self.size[1] / 2
@@ -203,7 +210,18 @@ def find_raw_staffs_by_connecting_line_fragments(
     staffs: list[_StaffDraft] = []
     staff_id = 0
     for anchor in anchors:
+        # Rhythm anchors already contain the synthetic five-line geometry.
         existing_staff = get_staff_for_anchor(anchor, staffs)
+        if anchor.is_rhythm_staff:
+            staff_lines = list(anchor.staff_lines)
+            if existing_staff:
+                staffs.remove(existing_staff)
+                staffs.append(existing_staff.merge(_StaffDraft(staff_id, staff_lines, [anchor])))
+            else:
+                staffs.append(_StaffDraft(staff_id, staff_lines, [anchor]))
+            staff_id += 1
+            continue
+
         fragments = [
             fragment
             for fragment in staff_fragments
@@ -244,9 +262,14 @@ def remove_duplicate_staffs(staffs: list[RawStaff]) -> list[RawStaff]:
         if len(overlapping) >= staff_duplicates:
             # Think this through again, for the moment we just take the existing ones
             continue
-        if len(overlapping[0].anchors) < len(staff.anchors):
-            # The staff with the most anchors is the most reliable one
-            result = [s for s in result if s != overlapping[0]]
+        existing = overlapping[0]
+        existing_width = existing.max_x - existing.min_x
+        staff_width = staff.max_x - staff.min_x
+        if len(existing.anchors) < len(staff.anchors) or (
+            len(existing.anchors) == len(staff.anchors) and staff_width > existing_width
+        ):
+            # Prefer the staff with more anchors, or the wider one when counts match.
+            result = [s for s in result if s != existing]
             result.append(staff)
     return result
 
@@ -270,6 +293,9 @@ def _continues(left: RawStaff, right: RawStaff) -> bool:
     True if right continues left in the same row: a short gap and the lines line up.
     One line may be off, the line tracking sometimes jumps to a neighboring line.
     """
+    # Never merge a rhythm staff with a normal staff.
+    if left.is_rhythm_staff != right.is_rhythm_staff:
+        return False
     anchors = left.anchors + right.anchors
     unit_size = float(np.mean([anchor.average_unit_size for anchor in anchors]))
     gap = right.min_x - left.max_x
@@ -412,9 +438,7 @@ def are_lines_parallel(lines: list[StaffLineSegment], unit_size: float) -> bool:
             fragment.angle - average_angle
         ) > constants.max_angle_for_lines_to_be_parallel and fragment.size[
             0
-        ] > constants.is_short_connected_line(
-            unit_size
-        ):
+        ] > constants.is_short_connected_line(unit_size):
             return False
     return True
 
@@ -493,6 +517,92 @@ def find_staff_anchors(
                 continue
 
             result.append(StaffAnchor(connected_lines, symbol))
+    return result
+
+
+def _make_rhythm_staff_anchor(
+    y: float,
+    x_min: float,
+    x_max: float,
+    thickness: float,
+    angle: float,
+    symbol: RotatedBoundingBox,
+) -> StaffAnchor:
+    """Build a synthetic five-line anchor centered on a rhythm staff line."""
+    # Use a spacing that scales with the drawn line thickness.
+    unit_size = max(8.0, 4.0 * thickness)
+    center_x = (x_min + x_max) / 2
+
+    # The existing anchor pipeline expects five lines, so create two synthetic lines above and below
+    # the single detected rhythm line.
+    staff_lines = []
+    for index, offset in enumerate((-2, -1, 0, 1, 2)):
+        box = ((center_x, y + offset * unit_size), (x_max - x_min, thickness), angle)
+        # RawStaff later needs contours to build its bounding box.
+        contour = cv2.boxPoints(box).astype(np.int32).reshape(-1, 1, 2)
+        staff_lines.append(StaffLineSegment(index, [RotatedBoundingBox(box, contour)]))
+    return StaffAnchor(staff_lines, symbol, is_rhythm_staff=True)
+
+
+def find_rhythm_staff_anchor(
+    image: NDArray,
+    staff_fragments: list[RotatedBoundingBox],
+    likely_bar_or_rests_lines: list[RotatedBoundingBox],
+    existing_anchors: list[StaffAnchor],
+) -> list[StaffAnchor]:
+    """Find anchors of single-line rhythm staves."""
+    # Only wide fragments can be horizontal staff lines.
+    horizontal = [
+        fragment for fragment in staff_fragments if fragment.size[0] >= 2.0 * fragment.size[1]
+    ]
+    if len(horizontal) == 0 or len(likely_bar_or_rests_lines) == 0:
+        return []
+
+    # Estimate line thickness from the wider fragments, ignoring small symbol noise.
+    wide = [fragment for fragment in horizontal if fragment.size[0] >= 15.0]
+    thickness = float(np.median([fragment.size[1] for fragment in wide or horizontal]))
+    unit_size = max(8.0, 6.0 * thickness)
+
+    # Connect fragments into complete horizontal lines. This keeps staffs that share a row
+    # separate when there is a gap between them.
+    result = []
+    for line in connect_staff_lines(horizontal, unit_size):
+        # Ignore short lines; a staff line spans a meaningful part of the page.
+        x_min, x_max = line.min_x, line.max_x
+        if x_max - x_min < 0.2 * image.shape[1]:
+            continue
+
+        # Use the middle of the line and its extrapolated y-position as the line center.
+        center_x = (x_min + x_max) / 2
+        center_y = float(
+            np.mean(
+                [fragment.get_center_extrapolated(center_x) for fragment in line.staff_fragments]
+            )
+        )
+
+        # Lines that overlap an already detected five-line staff are not rhythm staves.
+        if any(
+            min(anchor_line.min_x for anchor_line in anchor.staff_lines) <= x_max
+            and max(anchor_line.max_x for anchor_line in anchor.staff_lines) >= x_min
+            and anchor.min_y - thickness <= center_y <= anchor.max_y + thickness
+            for anchor in existing_anchors
+        ):
+            continue
+
+        # A rhythm staff needs bar lines. Use the one closest to the middle as anchor symbol.
+        bars = [
+            bar
+            for bar in likely_bar_or_rests_lines
+            if x_min <= bar.center[0] <= x_max
+            and abs(bar.center[1] - center_y) <= bar.size[1] / 2 + unit_size
+        ]
+        if len(bars) == 0:
+            continue
+        symbol = min(bars, key=lambda bar: abs(bar.center[0] - center_x))
+        angle = float(np.mean([fragment.angle for fragment in line.staff_fragments]))
+
+        # Build the synthetic anchor around the detected single line.
+        result.append(_make_rhythm_staff_anchor(center_y, x_min, x_max, thickness, angle, symbol))
     return result
 
 
@@ -575,7 +685,9 @@ def resample_staff(staff: RawStaff) -> Staff:
         grid.extend(reversed(list(resample_staff_segment(anchor, staff, reversed(to_left)))))
         grid.extend(resample_staff_segment(anchor, staff, to_right))
 
-    return Staff(grid)
+    result = Staff(grid)
+    result.is_rhythm_staff = staff.is_rhythm_staff
+    return result
 
 
 def resample_staffs(staffs: list[RawStaff]) -> list[Staff]:
@@ -600,6 +712,9 @@ def filter_edge_of_vision(staffs: list[Staff], image_shape: tuple[int, ...]) -> 
 
     result = []
     for staff in staffs:
+        if staff.is_rhythm_staff:
+            result.append(staff)
+            continue
         beyond_bottom = staff.max_y >= image_shape[0]
         beyond_top = staff.min_y < 0
         if beyond_bottom or beyond_top:
@@ -681,14 +796,20 @@ def sort_staffs_top_to_bottom(staffs: list[Staff]) -> list[Staff]:
 def filter_unusual_anchors(anchors: list[StaffAnchor]) -> list[StaffAnchor]:
     if len(anchors) == 0:
         return anchors
-    unit_sizes = [anchor.average_unit_size for anchor in anchors]
+    # Rhythm anchors use a different unit scale; only filter normal anchors.
+    normal_anchors = [anchor for anchor in anchors if not anchor.is_rhythm_staff]
+    rhythm_anchors = [anchor for anchor in anchors if anchor.is_rhythm_staff]
+    if len(normal_anchors) == 0:
+        return rhythm_anchors
+    unit_sizes = [anchor.average_unit_size for anchor in normal_anchors]
     average_unit_size = np.mean(unit_sizes)
     unit_size_deviation = np.std(unit_sizes)
     result = []
-    for anchor in anchors:
+    for anchor in normal_anchors:
         if abs(anchor.average_unit_size - average_unit_size) > 3 * unit_size_deviation:
             continue
         result.append(anchor)
+    result.extend(rhythm_anchors)
     return result
 
 
@@ -950,6 +1071,12 @@ def detect_staff(
     staff_anchors.extend(
         find_staff_anchors(staff_fragments, likely_bar_or_rests_lines, are_clefs=False)
     )
+
+    rhythm_anchors = find_rhythm_staff_anchor(
+        image, staff_fragments, likely_bar_or_rests_lines, staff_anchors
+    )
+    eprint("Found " + str(len(rhythm_anchors)) + " rhythm staff anchors")
+    staff_anchors.extend(rhythm_anchors)
 
     staff_anchors = filter_unusual_anchors(staff_anchors)
     eprint("Found " + str(len(staff_anchors)) + " staff anchors")

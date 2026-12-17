@@ -405,7 +405,10 @@ def create_lines(
         return []
     boxes = []
     for i, line in enumerate(lines):
-        x1, y1, x2, y2 = line[0]
+        coords = np.asarray(line).reshape(-1)
+        if coords.size < 4:
+            continue
+        x1, y1, x2, y2 = coords[:4]
         contour = np.array([[x1, y1], [x2, y2]])
         box = cv2.minAreaRect(contour)
         if box[1][0] > box[1][1]:

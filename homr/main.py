@@ -49,12 +49,11 @@ from homr.staff_detection import (
     estimate_unit_size_from_clefs,
     make_lines_stronger,
 )
-from homr.staff_parsing import parse_staffs
+from homr.staff_parsing import ParsedStaff, parse_staffs
 from homr.staff_position_save_load import load_staff_positions, save_staff_positions
 from homr.system_repair import repair_systems
 from homr.title_detection import detect_title, download_ocr_weights
 from homr.transformer.configs import Config, default_config
-from homr.transformer.vocabulary import EncodedSymbol
 from homr.type_definitions import NDArray
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
@@ -204,7 +203,9 @@ def process_image(
     return write_page(image_path, staffs, title, xml_generator_args, inherited_times)
 
 
-def read_page(image_path: str, config: ProcessingConfig) -> tuple[list[list[EncodedSymbol]], str]:
+def read_page(
+    image_path: str, config: ProcessingConfig
+) -> tuple[list[ParsedStaff], str]:
     """The staffs and the title of a page"""
     eprint("Processing " + image_path)
     xml_file = replace_extension(image_path, ".musicxml")
@@ -271,7 +272,7 @@ def read_page(image_path: str, config: ProcessingConfig) -> tuple[list[list[Enco
 
 def write_page(
     image_path: str,
-    staffs: list[list[EncodedSymbol]],
+    staffs: list[ParsedStaff],
     title: str,
     xml_generator_args: XmlGeneratorArguments,
     inherited_times: list[TimeSignature | None] | None = None,
@@ -473,7 +474,7 @@ def run_homr(
     Runs homr on all images in a list and merges them into musicxml using relieur
     """
     eprint("Merging", len(images), "files:", images)
-    pages: list[tuple[str, list[list[EncodedSymbol]], str]] = []
+    pages: list[tuple[str, list[ParsedStaff], str]] = []
     for image_file in images:
         eprint("=========================================")
         try:

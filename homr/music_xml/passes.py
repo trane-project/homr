@@ -68,6 +68,15 @@ def _slur(note: m.Note, slur_type: str) -> m.Slur | None:
     return next((s for s in note.slurs if s.type == slur_type), None)
 
 
+def _pitch_key(note: m.Note) -> str | None:
+    """The key a tie compares: the sounding pitch, or the position of an unpitched note."""
+    if note.pitch is not None:
+        return note.pitch.key()
+    if note.is_unpitched:
+        return f"unpitched|{note.unpitched_display_step}|{note.unpitched_display_octave}"
+    return None
+
+
 def _tie_event(before: list[m.Note], after: list[m.Note]) -> None:
     """
     Each slurred note looks for its own pitch in the next chord: the model marks the
@@ -76,10 +85,11 @@ def _tie_event(before: list[m.Note], after: list[m.Note]) -> None:
     is_tied = False
     for start_note in before:
         begin = _slur(start_note, "start")
-        if begin is None or start_note.pitch is None:
+        start_key = _pitch_key(start_note)
+        if begin is None or start_key is None:
             continue
         for stop_note in after:
-            if stop_note.pitch is None or stop_note.pitch.key() != start_note.pitch.key():
+            if _pitch_key(stop_note) != start_key:
                 continue
             end = _slur(stop_note, "stop")
             if end is None:
@@ -92,11 +102,12 @@ def _tie_event(before: list[m.Note], after: list[m.Note]) -> None:
             break
     if is_tied and len(before) > 1 and len(after) > 1:
         # A tied chord is engraved with a tie on every held notehead
-        after_by_pitch = {n.pitch.key(): n for n in after if n.pitch is not None}
+        after_by_pitch = {key: n for n in after if (key := _pitch_key(n)) is not None}
         for start_note in before:
-            if start_note.pitch is None:
+            start_key = _pitch_key(start_note)
+            if start_key is None:
                 continue
-            held = after_by_pitch.get(start_note.pitch.key())
+            held = after_by_pitch.get(start_key)
             if held is None or "start" in start_note.ties or "stop" in held.ties:
                 continue
             start_note.ties.insert(0, "start")

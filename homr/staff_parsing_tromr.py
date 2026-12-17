@@ -17,6 +17,6 @@ def predict_best(org_image: NDArray, staff: Staff, config: Config) -> list[Encod
         inference = Staff2Score(config)
 
     result = inference.predict(org_image)
-    if staff.is_grandstaff:
+    if staff.is_grandstaff or staff.is_rhythm_staff:
         return result
     return [r for r in result if is_upper_or_has_no_position(r.position)]

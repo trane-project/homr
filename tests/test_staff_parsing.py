@@ -1,7 +1,12 @@
 import unittest
 
 from homr.model import MultiStaff, Staff, StaffPoint
-from homr.staff_parsing import _assign_parts, _clean_up_voice, _measure_rests_like
+from homr.staff_parsing import (
+    _assign_parts,
+    _clean_rhythm_symbols,
+    _clean_up_voice,
+    _measure_rests_like,
+)
 from homr.system_repair import (
     _common_layout,
     _ensure_same_number_of_staffs,
@@ -362,3 +367,19 @@ timeSignature/4 . . . . ."""
 
         right_hand = [s.rhythm for s in result if s.position == "upper" and "note" in s.rhythm]
         self.assertEqual(["note_12"] * 9, right_hand)
+
+    def test_clean_rhythm_symbols_keeps_only_rhythm_information(self) -> None:
+        symbols = [
+            EncodedSymbol("clef_G2", position="upper"),
+            EncodedSymbol("keySignature_0", position="upper"),
+            EncodedSymbol("octaveShift_8va", position="upper"),
+            EncodedSymbol("timeSignature/4", position="upper"),
+            EncodedSymbol("note_4", "C5", "#", "staccato", "slurStart", "lower"),
+        ]
+
+        result = _clean_rhythm_symbols(symbols)
+
+        self.assertEqual(["timeSignature/4", "note_4"], [s.rhythm for s in result])
+        self.assertEqual("upper", result[1].position)
+        self.assertEqual("_", result[1].lift)
+        self.assertEqual("staccato", result[1].articulation)

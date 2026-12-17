@@ -14,6 +14,7 @@ from homr.music_xml_generator import (
     parts_with_lower_staff,
 )
 from homr.relieur import process_concat
+from homr.staff_parsing import ParsedStaff
 from homr.transformer.vocabulary import MULTIREST, EncodedSymbol
 from tests.music_xml_model import apply, read_part
 from training.omr_datasets.music_xml_parser import music_xml_string_to_tokens
@@ -1372,3 +1373,104 @@ barline . . . . ."""
         xml = generate_xml(XmlGeneratorArguments(), [read_token_lines(tokens.splitlines())], "")
         beats = [t.findtext("beats") for t in xml.iter("time")]
         self.assertEqual(beats, ["4", "2", "4", "4"])
+
+
+class TestRhythmStaffOutput(unittest.TestCase):
+    def test_rhythm_staff_musicxml(self) -> None:
+        tokens = read_token_lines("""clef_G2 _ _ _ _ upper
+keySignature_0 _ _ _ _ upper
+timeSignature/4 . . . . .
+note_4 C5 # _ _ upper
+note_8 D5 _ _ _ upper
+note_8 E5 _ _ _ upper
+rest_2 _ _ _ _ upper
+barline . . . . .""".splitlines())
+
+        xml = generate_xml(XmlGeneratorArguments(), [ParsedStaff(tokens, True)], "")
+
+        self.assertFalse(xml.findtext("part-list/score-part/part-name"))
+        self.assertFalse(xml.findtext("part-list/score-part/score-instrument/instrument-name"))
+        part = xml.find("part")
+        self.assertIsNotNone(part)
+        assert part is not None
+        attributes = part.find("measure/attributes")
+        assert attributes is not None
+        self.assertEqual(attributes.findtext("staff-details/staff-lines"), "1")
+        clef = attributes.find("clef")
+        assert clef is not None
+        self.assertEqual(clef.findtext("sign"), "none")
+        self.assertIsNone(clef.find("line"))
+        self.assertEqual([], part.findall(".//key"))
+
+        notes = part.findall("measure/note")
+        self.assertEqual([], [n for n in notes if n.find("pitch") is not None])
+        self.assertEqual([], part.findall(".//accidental"))
+        unpitched = [n for n in notes if n.find("unpitched") is not None]
+        self.assertEqual(3, len(unpitched))
+        self.assertEqual({"E"}, {n.findtext("unpitched/display-step") for n in unpitched})
+        self.assertEqual({"4"}, {n.findtext("unpitched/display-octave") for n in unpitched})
+        self.assertEqual(1, len([n for n in notes if n.find("rest") is not None]))
+
+        model = read_part(part)
+        self.assertTrue(model.is_rhythm_staff)
+        self.assertTrue(all(n.is_unpitched for n in model.measures[0].notes() if not n.is_rest))
+
+    def test_empty_rhythm_staff_is_not_written_as_a_part(self) -> None:
+        tokens = read_token_lines("""timeSignature/4 . . . . .
+barline . . . . .""".splitlines())
+
+        xml = generate_xml(XmlGeneratorArguments(), [ParsedStaff(tokens, True)], "")
+
+        self.assertEqual([], xml.findall("part"))
+        self.assertEqual([], xml.findall("part-list/score-part"))
+
+    def test_rest_only_rhythm_staff_is_not_written_as_a_part(self) -> None:
+        tokens = read_token_lines("""timeSignature/4 . . . . .
+rest_4 _ _ _ _ upper
+barline . . . . .""".splitlines())
+
+        xml = generate_xml(XmlGeneratorArguments(), [ParsedStaff(tokens, True)], "")
+
+        self.assertEqual([], xml.findall("part"))
+        self.assertEqual([], xml.findall("part-list/score-part"))
+
+    def test_normal_and_rhythm_parts_stay_separate(self) -> None:
+        normal = read_token_lines("""clef_G2 _ _ _ _ upper
+timeSignature/4 . . . . .
+note_4 C5 _ _ _ upper
+barline . . . . .""".splitlines())
+        rhythm = read_token_lines("""timeSignature/4 . . . . .
+note_4 C5 _ _ _ upper
+barline . . . . .""".splitlines())
+
+        xml = generate_xml(XmlGeneratorArguments(), [normal, ParsedStaff(rhythm, True)], "")
+
+        parts = xml.findall("part")
+        self.assertEqual(2, len(parts))
+        self.assertEqual("G", parts[0].findtext("measure/attributes/clef/sign"))
+        self.assertIsNotNone(parts[0].find("measure/note/pitch"))
+        self.assertEqual("none", parts[1].findtext("measure/attributes/clef/sign"))
+        self.assertEqual("1", parts[1].findtext("measure/attributes/staff-details/staff-lines"))
+        self.assertIsNotNone(parts[1].find("measure/note/unpitched"))
+
+    def test_rhythm_staff_survives_page_merge(self) -> None:
+        tokens = read_token_lines("""timeSignature/4 . . . . .
+note_4 C5 _ _ _ upper
+barline . . . . .""".splitlines())
+        staff = ParsedStaff(tokens, True)
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for index in range(2):
+                path = os.path.join(tmp, f"page{index}.musicxml")
+                xml = generate_xml(XmlGeneratorArguments(), [staff], "")
+                ET.ElementTree(xml).write(path)
+                paths.append(path)
+            joined, _, _ = process_concat(paths)
+
+        part = joined.find("part")
+        self.assertIsNotNone(part)
+        assert part is not None
+        self.assertEqual(2, len(part.findall("measure")))
+        self.assertEqual("1", part.findtext("measure/attributes/staff-details/staff-lines"))
+        self.assertEqual([], part.findall(".//pitch"))
+        self.assertEqual(2, len(part.findall(".//unpitched")))
